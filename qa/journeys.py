@@ -1,0 +1,163 @@
+import asyncio, sys, re
+from playwright.async_api import async_playwright
+BASE=sys.argv[1] if len(sys.argv)>1 else "http://127.0.0.1:5190"
+ok=[];bad=[]
+def chk(n,c,info=""):
+    (ok if c else bad).append(n+("" if c else f"  [{info}]"))
+async def bagcount(pg):
+    t=await pg.locator('header button[aria-label^="Shopping bag"]').get_attribute("aria-label"); return int(re.search(r"(\d+)",t).group(1))
+async def main():
+    async with async_playwright() as p:
+        b=await p.chromium.launch()
+        ctx=await b.new_context(viewport={"width":1440,"height":900})
+        pg=await ctx.new_page(); errs=[]
+        pg.on("pageerror",lambda e: errs.append(str(e))); pg.on("console",lambda m: m.type=="error" and errs.append(m.text))
+        G=lambda path: pg.goto(BASE+path,wait_until="networkidle")
+        # J1 discovery
+        await G("/")
+        await pg.locator('header nav >> text=Shop').first.hover(); await pg.wait_for_timeout(400)
+        chk("mega menu opens on hover", await pg.locator('text=Category').first.is_visible())
+        await pg.keyboard.press("Escape"); await pg.wait_for_timeout(200)
+        chk("mega menu closes on Esc", await pg.locator('text=Category').count()==0)
+        await pg.locator('header button[aria-label="Shop menu"]').click(); await pg.wait_for_timeout(300)
+        await pg.locator('header a[href$="/shop/eyes"]').first.click(); await pg.wait_for_load_state("networkidle")
+        chk("eyes category", pg.url.endswith("/shop/eyes"))
+        n0=int((await pg.locator('main p[aria-live] strong').first.text_content()))
+        await pg.locator('aside label').filter(has_text=re.compile(r'^Chrome')).locator('input').first.click(); await pg.wait_for_timeout(500)
+        n1=int((await pg.locator('main p[aria-live] strong').first.text_content()))
+        chk("filter reduces results", n1<n0 and n1>0, f"{n0}->{n1}")
+        chk("filter in url", "finish=chrome" in pg.url)
+        chk("applied chip", await pg.locator('[aria-label="Applied filters"] >> text=Chrome').count()==1)
+        await pg.select_option("#sort","price-desc"); await pg.wait_for_timeout(200)
+        prices=[float(x.strip("$")) for x in await pg.locator('main ul article span.tabular').all_text_contents()]
+        chk("sort price desc", prices==sorted(prices,reverse=True), str(prices))
+        await pg.locator('main ul article h3 a').first.click(); await pg.wait_for_load_state("networkidle")
+        chk("product page", "/product/" in pg.url)
+        name=(await pg.locator("h1").text_content()).strip()
+        radios=pg.locator('[role=radiogroup] [role=radio]')
+        if await radios.count()>1:
+            await radios.nth(1).click(); await pg.wait_for_timeout(150)
+            chk("shade updates url", "shade=" in pg.url)
+        before=await bagcount(pg)
+        await pg.locator('main button:has-text("Add to bag")').first.click(); await pg.wait_for_timeout(500)
+        chk("drawer opens on add", await pg.locator('[aria-labelledby="bag-title"]').is_visible())
+        chk("bag count +1", await bagcount(pg)==before+1)
+        await pg.keyboard.press("Escape"); await pg.wait_for_timeout(300)
+        chk("drawer closes on Esc", await pg.locator('[aria-labelledby="bag-title"]').count()==0)
+        # sold out shade
+        await G("/product/chromosome?shade=black-mirror")
+        chk("sold out disables add", await pg.locator('main button:has-text("Sold out")').first.is_disabled())
+        # J2 finish
+        await G("/finish")
+        await pg.locator('main a[href$="/shop?finish=multichrome"]').first.click(); await pg.wait_for_url(re.compile(r".*finish=multichrome")); await pg.wait_for_timeout(400)
+        cards=await pg.locator('main ul article').count()
+        chk("finish -> filtered catalogue", "finish=multichrome" in pg.url and cards>0, str(cards))
+        # J3 look
+        await G("/looks")
+        sec=pg.locator('#acid-bloom')
+        await sec.locator('input[type=checkbox]').nth(3).click()
+        await sec.locator('[role=radiogroup]').first.locator('[role=radio]').nth(2).click()
+        txt=await sec.locator('button:has-text("Add selected")').text_content()
+        chk("look customise label", "selected" in txt, txt)
+        b0=await bagcount(pg)
+        await sec.locator('button:has-text("Add selected")').click(); await pg.wait_for_timeout(500)
+        chk("look adds 3", await bagcount(pg)==b0+3, f"{b0}->{await bagcount(pg)}")
+        chk("look shade swapped in bag", await pg.locator('[aria-labelledby="bag-title"] >> text=Riot').count()>=1)
+        await pg.keyboard.press("Escape")
+        # J4 search
+        await G("/")
+        await pg.locator('header button[aria-label="Search"]').last.click()
+        await pg.fill("#q","lavender"); await pg.wait_for_timeout(200)
+        res=await pg.locator('[aria-label="Search"] ul li').count()
+        chk("live search results", res>0, str(res))
+        await pg.keyboard.press("Enter"); await pg.wait_for_url(re.compile(r".*/search\?q=lavender")); await pg.wait_for_timeout(400)
+        chk("search page", "/search?q=lavender" in pg.url and await pg.locator('main ul article').count()>0)
+        await G("/search?q=zebra")
+        chk("no results state", await pg.locator('text=Nothing for').count()==1)
+        await G("/search?q=chrome liner")
+        first=await pg.locator('main ul article h3').first.text_content()
+        chk("search relevance chrome liner", first.strip().upper() in ("CHROMOSOME","CHROME STATE TRIO"), first)
+        # empty filter state
+        await G("/shop?finish=chrome&colour=pink")
+        chk("empty filter state", await pg.locator('text=No mutations match.').count()==1)
+        await pg.locator('main button:has-text("Clear all filters")').click(); await pg.wait_for_timeout(200)
+        chk("clear all", await pg.locator('main ul article').count()==24, str(await pg.locator('main ul article').count()))
+        # wishlist persistence
+        await G("/product/halo")
+        await pg.locator('main button[aria-label^="Save Halo"]').first.click(); await pg.wait_for_timeout(200)
+        await pg.reload(wait_until="networkidle")
+        chk("wishlist persists", await pg.locator('main button[aria-label^="Remove Halo"]').count()>=1)
+        await G("/wishlist")
+        chk("wishlist page lists", await pg.locator('main >> text=Halo').count()>=1)
+        # bag page math
+        await G("/bag")
+        sub0=await pg.locator('dl >> text=Subtotal').locator('..').locator('dd').text_content()
+        await pg.locator('main button[aria-label="Increase quantity"]').first.click(); await pg.wait_for_timeout(200)
+        sub1=await pg.locator('dl >> text=Subtotal').locator('..').locator('dd').text_content()
+        chk("qty updates subtotal", sub0!=sub1, f"{sub0}->{sub1}")
+        await pg.fill("#promo","nope"); await pg.locator('button:has-text("Apply")').click()
+        chk("bad promo error", await pg.locator('#promo-err').count()==1)
+        await pg.fill("#promo","mutate10"); await pg.locator('button:has-text("Apply")').click(); await pg.wait_for_timeout(200)
+        chk("promo applied", await pg.locator('text=Discount (MUTATE10)').count()==1)
+        # verify totals arithmetic
+        vals=await pg.evaluate("""()=>{const o={};document.querySelectorAll('main dl div').forEach(d=>{const t=d.querySelector('dt')?.textContent||'';const v=d.querySelector('dd')?.textContent||'';o[t.split(' ')[0]]=v});return o}""")
+        num=lambda s: 0 if s in ("Free",None) else float(s.replace("−","").replace("$",""))
+        tot=num(vals["Subtotal"])-num(vals["Discount"])+num(vals["Shipping"])
+        chk("totals add up", abs(tot-num(vals["Total"]))<0.01, str(vals))
+        # checkout
+        await pg.locator('main button:has-text("Checkout securely")').click(); await pg.wait_for_load_state("networkidle")
+        await pg.locator('button:has-text("Place order")').click(); await pg.wait_for_timeout(300)
+        chk("checkout validation", await pg.locator('[role=alert]').count()>=1 and await pg.locator('#email-e').count()==1)
+        chk("focus moves to first error", await pg.evaluate("document.activeElement.id")=="email")
+        for k,v in {"email":"kate@example.com","first":"Kate","last":"Ryna","line1":"12 Bedford Ave","city":"Brooklyn","zip":"11211"}.items(): await pg.fill("#"+k,v)
+        await pg.locator('label:has-text("Express")').click()
+        total=await pg.locator('button:has-text("Place order")').text_content()
+        await pg.locator('button:has-text("Place order")').click(); await pg.wait_for_url(re.compile(r".*/order/MT-\d+"),timeout=5000)
+        chk("order confirmation", await pg.locator('text=Mutation').count()>=1)
+        chk("bag cleared", await bagcount(pg)==0)
+        oid=pg.url.rsplit("/",1)[1]
+        # account
+        await G("/account")
+        await pg.fill("#email","kate@example.com"); await pg.fill("#pw","short"); await pg.locator('form button:has-text("Sign in")').click()
+        chk("password validation", await pg.locator('#pw-e').count()==1)
+        await pg.fill("#pw","longenough1"); await pg.locator('form button:has-text("Sign in")').click(); await pg.wait_for_timeout(300)
+        chk("signed in", await pg.locator('h1:has-text("Hi,")').count()==1)
+        chk("order in history", await pg.locator(f'text={oid}').count()>=1)
+        await pg.locator(f'a[href$="/account/orders/{oid}"]').first.click(); await pg.wait_for_timeout(300)
+        chk("order detail", await pg.locator(f'h1:has-text("{oid}")').count()==1)
+        # returning: wishlist -> bag -> checkout (prefilled email)
+        await G("/wishlist"); 
+        await pg.locator('main a:has-text("Choose shade")').first.click(); await pg.wait_for_load_state("networkidle")
+        await pg.locator('main button:has-text("Add to bag")').first.click(); await pg.wait_for_timeout(300)
+        await pg.keyboard.press("Escape")
+        await G("/checkout")
+        chk("checkout prefilled for user", (await pg.input_value("#email"))=="kate@example.com")
+        # support pages and 404
+        for path in ["/help/contact","/help/faq","/help/shipping","/help/returns","/help/privacy","/help/terms","/about","/collections","/collections/after-hours","/shop/new","/shop/bestsellers","/shop/sets","/nope"]:
+            await G(path); h=await pg.locator("h1").first.text_content()
+            chk(f"page {path}", bool(h and h.strip()), h)
+        # every product page renders
+        ids=await pg.evaluate("[]")
+        await G("/shop")
+        hrefs=list(dict.fromkeys(await pg.locator('main ul article h3 a').evaluate_all("els=>els.map(e=>e.getAttribute('href'))")))
+        for h in hrefs:
+            await G(h.replace(BASE.split('://')[1].split('/',1)[1] if '/' in BASE.split('://')[1] else '', '') if False else h)
+            chk(f"pdp {h}", await pg.locator("main h1").count()==1)
+        chk("no console errors", not errs, "; ".join(errs[:3]))
+        # mobile overflow sweep
+        m=await b.new_context(viewport={"width":375,"height":812},is_mobile=True,has_touch=True)
+        mp=await m.new_page()
+        for path in ["/","/shop","/shop/eyes","/product/genesis","/product/side-effect","/collections","/collections/genesis","/finish","/looks","/search?q=lime","/wishlist","/bag","/account","/about","/help/faq","/help/contact"]:
+            await mp.goto(BASE+path,wait_until="networkidle"); await mp.wait_for_timeout(250)
+            sw=await mp.evaluate("document.documentElement.scrollWidth")
+            chk(f"375 no overflow {path}", sw<=375, str(sw))
+        await mp.goto(BASE+"/",wait_until="networkidle")
+        await mp.locator('button[aria-label="Open menu"]').click(); await mp.wait_for_timeout(300)
+        await mp.locator('[aria-label="Menu"] button:has-text("Shop by Finish")').click()
+        await mp.locator('[aria-label="Menu"] a:has-text("Chrome")').first.click(); await mp.wait_for_load_state("networkidle")
+        chk("mobile menu nav", "finish=chrome" in mp.url)
+        await mp.locator('button:has-text("Filter")').click(); await mp.wait_for_timeout(300)
+        chk("mobile filter drawer", await mp.locator('[aria-label="Filters"][role=dialog]').is_visible())
+        await b.close()
+    print(f"{len(ok)}/{len(ok)+len(bad)} passed"); [print("FAIL",x) for x in bad]
+asyncio.run(main())

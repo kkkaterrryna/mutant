@@ -106,8 +106,9 @@ textarea.field { height: auto; padding: 12px 14px; }
 
 .reveal { opacity: 0; transform: translateY(28px); transition: opacity .9s var(--ease-out-quint), transform 1s var(--ease-out-quint); }
 .reveal.in { opacity: 1; transform: none; }
-.reveal-img { clip-path: inset(0 0 100% 0); transition: clip-path 1.2s var(--ease-out-quint); }
-.reveal-img.in { clip-path: inset(0 0 0 0); }
+/* clip the child, not the observed element: a fully clipped target never reports as intersecting */
+.reveal-img > * { clip-path: inset(0 0 100% 0); transition: clip-path 1.2s var(--ease-out-quint); }
+.reveal-img.in > * { clip-path: inset(0 0 0 0); }
 .rise > * { display: inline-block; transform: translateY(105%); animation: rise .9s var(--ease-out-quint) forwards; }
 @keyframes rise { to { transform: none; } }
 .fade-in { animation: fadein .45s ease both; }
@@ -146,7 +147,7 @@ textarea.field { height: auto; padding: 12px 14px; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
-  .reveal, .reveal-img { opacity: 1; transform: none; clip-path: none; }
+  .reveal, .reveal-img, .reveal-img > * { opacity: 1; transform: none; clip-path: none; }
   .rise > * { transform: none; }
   .marquee { animation: none; }
 }
